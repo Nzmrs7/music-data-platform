@@ -1,7 +1,7 @@
 """CLI entry point.
 
 python -m extractor run                   # all entities
-python -m extractor run --entities top_artists artists
+python -m extractor run --entities users user_listens
 python -m extractor run --upload          # extract, then push to the Databricks volume
 python -m extractor upload                # push any pending files only
 python -m extractor state pull|push       # sync watermarks with the Databricks volume

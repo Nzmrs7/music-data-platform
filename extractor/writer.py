@@ -3,8 +3,8 @@
 Each API page becomes one JSON file containing an envelope:
     {"_meta": {...lineage...}, "payload": <untouched API response>}
 
-The request is traceable from the file itself: the entity is in the path, and each
-ListenBrainz stats payload records its range, offset, count, from_ts/to_ts and last_updated.
+The request is traceable from the file itself: the entity is in the path, and the payload
+is the untouched response (a listens page, for example, records its user_id and count).
 
 Layout (Hive-style partition by ingest date, which Auto Loader can pick up):
     <landing_dir>/<entity>/ingest_date=YYYY-MM-DD/<run_id>_<page:04d>.json

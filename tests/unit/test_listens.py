@@ -259,3 +259,29 @@ def test_earlier_users_keep_their_watermark_when_a_later_user_fails(client, writ
         run_listens(client, writer, state)
     assert state.get("user_listens.a.watermark") == NOW - 5
     assert state.get("user_listens.b.watermark") is None
+
+
+@responses.activate
+def test_listened_artists_are_queued_for_enrichment(client, writer, state):
+    state.set("users.tracked", {"u1": {}})
+    state.set("artists.fetched", ["already"])
+    body = page("u1", [NOW - 1, NOW - 2, NOW - 3])
+    l0, l1, l2 = body["payload"]["listens"]
+    l0["track_metadata"]["mbid_mapping"] = {"artist_mbids": ["mapped", "already"]}
+    l1["track_metadata"]["additional_info"] = {"artist_mbids": ["submitted"]}  # no mapping
+    l2["track_metadata"]["mbid_mapping"] = {"artist_mbids": ["mapped2"]}
+    l2["track_metadata"]["additional_info"] = {"artist_mbids": ["ignored"]}  # mapping wins
+    responses.get(listens_url("u1"), json=body)
+
+    run_listens(client, writer, state)
+
+    assert state.get("artists.pending") == ["mapped", "mapped2", "submitted"]
+
+
+@responses.activate
+def test_no_artists_queued_for_a_user_that_failed(client, writer, state):
+    state.set("users.tracked", {"u1": {}})
+    responses.get(listens_url("u1"), status=400, json={"code": 400, "error": "bad"})
+    with pytest.raises(ApiError):
+        run_listens(client, writer, state)
+    assert state.get("artists.pending") is None

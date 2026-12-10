@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from .client import ListenBrainzClient
 from .config import Settings
-from .extract import STATS, ExtractResult, extract_artists, extract_sitewide_stats
+from .extract import ExtractResult, extract_artists
 from .listens import ListensConfig, extract_user_listens, extract_users
 from .state import StateStore
 from .writer import LandingWriter
@@ -23,25 +23,15 @@ class RunContext:
     client: ListenBrainzClient
     writer: LandingWriter
     state: StateStore
-    stats_range: str = "week"
-    top_n: int = 100
     listens: ListensConfig = field(default_factory=ListensConfig)
 
 
-def _stats(entity: str) -> Callable[[RunContext], ExtractResult]:
-    return lambda c: extract_sitewide_stats(
-        c.client, c.writer, c.state, entity, c.stats_range, c.top_n
-    )
-
-
-# Every sitewide statistic, in STATS order, then `artists` so it can enrich, in the same
-# run, the artist MBIDs the ranked charts just queued. Then the individual-listens entities:
-# `users` before `user_listens`, so newly discovered users are loaded in the same run.
+# `users` first so newly discovered users are loaded in the same run; then their listens,
+# which queue the artists they played; then `artists`, which enriches that queue.
 STEPS: dict[str, Callable[[RunContext], ExtractResult]] = {
-    **{entity: _stats(entity) for entity in STATS},
-    "artists": lambda c: extract_artists(c.client, c.writer, c.state),
     "users": lambda c: extract_users(c.client, c.writer, c.state, c.listens),
     "user_listens": lambda c: extract_user_listens(c.client, c.writer, c.state, c.listens),
+    "artists": lambda c: extract_artists(c.client, c.writer, c.state),
 }
 ALL_ENTITIES = tuple(STEPS)
 
@@ -67,11 +57,9 @@ def main(settings: Settings, entities: tuple[str, ...]) -> None:
         client=ListenBrainzClient(settings.contact, settings.token),
         writer=LandingWriter(settings.landing_dir, run_id),
         state=StateStore(settings.watermarks_path),
-        stats_range=settings.stats_range,
-        top_n=settings.top_n,
         listens=settings.listens,
     )
-    log.info("Run %s starting: %s (range=%s)", run_id, ", ".join(entities), settings.stats_range)
+    log.info("Run %s starting: %s", run_id, ", ".join(entities))
     for r in run_extraction(ctx, entities):
         note = "  (unchanged, skipped)" if r.unchanged else ""
         log.info("  %-26s pages=%-4d records=%d%s", r.entity, r.pages, r.records, note)

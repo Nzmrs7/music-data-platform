@@ -31,8 +31,6 @@ class ConfigError(RuntimeError):
 class Settings:
     contact: str
     token: str | None
-    stats_range: str
-    top_n: int
     landing_dir: Path
     state_dir: Path
     volume_path: str | None
@@ -52,14 +50,9 @@ class Settings:
                 "Missing LISTENBRAINZ_CONTACT: an email or URL ListenBrainz can reach you at "
                 "(sent in the User-Agent, which ListenBrainz requires)"
             )
-        stats_range = os.getenv("LISTENBRAINZ_RANGE", "week")
-        if stats_range not in STATS_RANGES:
-            raise ConfigError(f"LISTENBRAINZ_RANGE must be one of: {', '.join(STATS_RANGES)}")
         return cls(
             contact=contact,
             token=os.getenv("LISTENBRAINZ_TOKEN") or None,
-            stats_range=stats_range,
-            top_n=int(os.getenv("LISTENBRAINZ_TOP_N", "100")),
             landing_dir=Path(os.getenv("LANDING_DIR", "data/landing")),
             state_dir=Path(os.getenv("STATE_DIR", "state")),
             volume_path=os.getenv("DATABRICKS_VOLUME_PATH") or None,

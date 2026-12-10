@@ -24,6 +24,7 @@ Two entities:
       whole histories through this endpoint. If the cap is hit before the lower bound, the
       unfinished range is saved as a "gap" and the next run finishes it. Nothing is skipped.
     - a user that no longer exists (404) is recorded in `users.missing` and skipped from then on.
+    - the artist MBIDs in each user's listens are queued for `artists` enrichment.
 
 Pages are landed untouched, so the last page of a user can include listens below the lower
 bound, and the overlap re-lands a few listens. Delivery is at-least-once; downstream deduplicates
@@ -39,11 +40,11 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from .client import ListenBrainzClient
-from .extract import ExtractResult
+from .extract import ExtractResult, queue_artists
 from .http import ApiError
 from .state import StateStore
 from .writer import LandingWriter
@@ -133,6 +134,24 @@ def extract_users(
 # ---- listens ----------------------------------------------------------------------------
 
 
+def _artist_mbids(listens: list[dict]) -> set[str]:
+    """Artist MBIDs of a page of listens, for enrichment.
+
+    Prefers ListenBrainz's own MusicBrainz match (`mbid_mapping`); falls back to the IDs the
+    user's client submitted (`additional_info`), which are unvalidated. An ID with no
+    metadata is simply marked fetched by the enrichment step.
+    """
+    found: set[str] = set()
+    for listen in listens:
+        meta = listen.get("track_metadata") or {}
+        mapped = (meta.get("mbid_mapping") or {}).get("artist_mbids")
+        submitted = (meta.get("additional_info") or {}).get("artist_mbids")
+        ids = mapped or submitted
+        if isinstance(ids, list):
+            found.update(m for m in ids if isinstance(m, str) and m)
+    return found
+
+
 @dataclass
 class _PageDown:
     pages: int = 0
@@ -140,6 +159,7 @@ class _PageDown:
     newest: int | None = None
     reached: bool = False  # got down to the lower bound (or the user's oldest listen)
     cursor: int | None = None  # max_ts for the next page, if not reached
+    artist_mbids: set[str] = field(default_factory=set)
 
 
 def _page_down(
@@ -167,6 +187,7 @@ def _page_down(
         out.records += len(listens)
         writer.write_page("user_listens", first_page_no + out.pages - 1, body)
 
+        out.artist_mbids |= _artist_mbids(listens)
         stamps = [li["listened_at"] for li in listens]
         out.newest = max(stamps) if out.newest is None else max(out.newest, max(stamps))
         oldest = min(stamps)
@@ -219,6 +240,7 @@ def extract_user_listens(
             raise
         result.pages += new.pages
         result.records += new.records
+        artist_mbids = set(new.artist_mbids)
 
         if not new.reached:
             # Cap hit before the lower bound: the unfinished range joins any older gap.
@@ -235,14 +257,18 @@ def extract_user_listens(
             )
             result.pages += older.pages
             result.records += older.records
+            artist_mbids |= older.artist_mbids
             gap = None if older.reached else {"max_ts": older.cursor, "min_ts": gap["min_ts"]}
 
         if gap:
             capped += 1
-        # Only after this user's pages are written: move the watermark and record the gap.
+        # Only after this user's pages are written: move the watermark, record the gap and
+        # queue the artists for enrichment together, so none is saved without the others.
         if new.newest is not None and (watermark is None or new.newest > watermark):
             state.set(wm_key, new.newest)
         state.set(gap_key, gap)
+        if artist_mbids:
+            queue_artists(state, artist_mbids)
 
     if capped:
         log.info("user_listens: %d user(s) hit the page cap; the rest loads next run", capped)
