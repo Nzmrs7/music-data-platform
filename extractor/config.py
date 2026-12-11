@@ -35,6 +35,7 @@ class Settings:
     state_dir: Path
     volume_path: str | None
     state_volume_path: str | None = None
+    min_interval: float = 1.0  # seconds between API requests
     listens: ListensConfig = ListensConfig()
 
     @property
@@ -57,6 +58,7 @@ class Settings:
             state_dir=Path(os.getenv("STATE_DIR", "state")),
             volume_path=os.getenv("DATABRICKS_VOLUME_PATH") or None,
             state_volume_path=os.getenv("DATABRICKS_STATE_PATH") or None,
+            min_interval=_min_interval(),
             listens=_listens_config(),
         )
 
@@ -69,8 +71,21 @@ def _int(name: str, default: int) -> int:
         raise ConfigError(f"{name} must be a whole number, got {value!r}") from None
 
 
+def _min_interval() -> float:
+    """Seconds between API requests. ListenBrainz asks for at most ~1 call/second; a higher
+    value makes runs slower but less likely to trip the site's bot protection."""
+    value = os.getenv("LISTENBRAINZ_MIN_INTERVAL") or "1.0"
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise ConfigError(f"LISTENBRAINZ_MIN_INTERVAL must be a number, got {value!r}") from None
+    if seconds < 1.0:
+        raise ConfigError("LISTENBRAINZ_MIN_INTERVAL must be at least 1 (ListenBrainz's limit)")
+    return seconds
+
+
 def _listens_config() -> ListensConfig:
-    discovery_range = os.getenv("LISTENS_DISCOVERY_RANGE", "month")
+    discovery_range = os.getenv("LISTENS_DISCOVERY_RANGE") or "month"
     if discovery_range not in STATS_RANGES:
         raise ConfigError(f"LISTENS_DISCOVERY_RANGE must be one of: {', '.join(STATS_RANGES)}")
     users = os.getenv("LISTENBRAINZ_USERS", "")

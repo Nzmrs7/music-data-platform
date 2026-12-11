@@ -22,13 +22,24 @@ env:
 jobs:
   extract:
     runs-on: ubuntu-latest
-    # The first run backfills individual listens (up to ~500 calls at ~1/s); later runs are short.
+    # The first run backfills individual listens (up to ~500 calls); later runs are short.
+    # At LISTENBRAINZ_MIN_INTERVAL=3 a full first run takes longer: start with a smaller
+    # LISTENS_MAX_USERS / LISTENS_BACKFILL_DAYS and raise them once daily runs are small.
     timeout-minutes: 45
     env:
       LISTENBRAINZ_CONTACT: ${{ secrets.LISTENBRAINZ_CONTACT }}
       LISTENBRAINZ_TOKEN: ${{ secrets.LISTENBRAINZ_TOKEN }}
-      # Optional repository variable: usernames always tracked for individual listens
+      # Optional repository variables (Settings → Secrets and variables → Actions → Variables).
+      # Empty or unset means the default in .env.example.
       LISTENBRAINZ_USERS: ${{ vars.LISTENBRAINZ_USERS }}
+      LISTENBRAINZ_MIN_INTERVAL: ${{ vars.LISTENBRAINZ_MIN_INTERVAL }}
+      LISTENS_SEED_ARTISTS: ${{ vars.LISTENS_SEED_ARTISTS }}
+      LISTENS_LISTENERS_PER_ARTIST: ${{ vars.LISTENS_LISTENERS_PER_ARTIST }}
+      LISTENS_MAX_USERS: ${{ vars.LISTENS_MAX_USERS }}
+      LISTENS_DISCOVERY_RANGE: ${{ vars.LISTENS_DISCOVERY_RANGE }}
+      LISTENS_BACKFILL_DAYS: ${{ vars.LISTENS_BACKFILL_DAYS }}
+      LISTENS_MAX_PAGES_PER_USER: ${{ vars.LISTENS_MAX_PAGES_PER_USER }}
+      LISTENS_OVERLAP_SECONDS: ${{ vars.LISTENS_OVERLAP_SECONDS }}
       DATABRICKS_VOLUME_PATH: /Volumes/music/raw/landing
       DATABRICKS_STATE_PATH: /Volumes/music/raw/state/watermarks.json
     steps:

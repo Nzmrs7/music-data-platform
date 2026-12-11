@@ -54,7 +54,9 @@ def run_extraction(
 def main(settings: Settings, entities: tuple[str, ...]) -> None:
     run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{uuid.uuid4().hex[:6]}"
     ctx = RunContext(
-        client=ListenBrainzClient(settings.contact, settings.token),
+        client=ListenBrainzClient(
+            settings.contact, settings.token, min_interval=settings.min_interval
+        ),
         writer=LandingWriter(settings.landing_dir, run_id),
         state=StateStore(settings.watermarks_path),
         listens=settings.listens,

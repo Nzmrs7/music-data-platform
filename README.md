@@ -57,7 +57,8 @@ All retry, backoff and throttling logic lives once in `http.py` (`ApiClient`). T
 - **Rate limiting, both proactive and reactive.** ListenBrainz advertises its limits on every response (`X-RateLimit-Remaining`, `X-RateLimit-Reset-In`).
   - When the window is used up, the client pauses before the next call instead of waiting to be rejected.
   - On a 429 it waits exactly `Reset-In` seconds, plus a 1-second margin.
-  - Baseline pacing is one call per second, as ListenBrainz asks.
+  - Baseline pacing is one call per second, as ListenBrainz asks. `LISTENBRAINZ_MIN_INTERVAL` slows it down (e.g. `3`), without code changes.
+- **Bot protection is a separate layer.** Even within the published rate limits, the site can answer with a "Verifying your browser" HTML page, more often for requests from cloud servers such as GitHub Actions runners. It's not a rate limit (no 429, nothing to wait out), so the extractor reports it clearly instead of mistaking it for data. Slower pacing and a smaller first run make it less likely.
 - **Identification:** every request sends a `User-Agent` with the app name and your contact address, which ListenBrainz requires. An optional user token (`LISTENBRAINZ_TOKEN`) is sent for higher limits.
 - **Retries:**
   - 5xx and network errors use exponential backoff with jitter, up to a maximum number of retries.
@@ -95,6 +96,8 @@ python -m extractor run
 ```
 
 No account or key is needed. Optionally, create a ListenBrainz account and put its user token in `LISTENBRAINZ_TOKEN` for higher rate limits.
+
+In GitHub Actions, every setting in `.env.example` except the secrets can be set as a **repository variable** (Settings → Secrets and variables → Actions → Variables), e.g. `LISTENBRAINZ_MIN_INTERVAL=3`, `LISTENS_MAX_USERS=10`, `LISTENS_BACKFILL_DAYS=7`. Unset variables use the defaults.
 
 ```bash
 python -m extractor run                          # all entities
