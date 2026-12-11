@@ -5,6 +5,7 @@ python -m extractor run --entities users user_listens
 python -m extractor run --upload          # extract, then push to the Databricks volume
 python -m extractor upload                # push any pending files only
 python -m extractor state pull|push       # sync watermarks with the Databricks volume
+python -m extractor ready                 # mark the delivery complete (last step of a run)
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import logging
 import sys
 
 from .config import ConfigError, Settings
+from .ready import write_ready_marker
 from .remote_state import pull_state, push_state
 from .run import ALL_ENTITIES
 from .run import main as run_main
@@ -30,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("upload", help="Upload pending landed files to Databricks")
     state_p = sub.add_parser("state", help="Sync the watermark file with the Databricks volume")
     state_p.add_argument("action", choices=["pull", "push"])
+    sub.add_parser("ready", help="Write the delivery-complete marker to the landing volume")
 
     args = parser.parse_args(argv)
     logging.basicConfig(
@@ -46,6 +49,11 @@ def main(argv: list[str] | None = None) -> int:
                 pull_state(settings.state_volume_path, settings.watermarks_path)
             else:
                 push_state(settings.watermarks_path, settings.state_volume_path)
+            return 0
+        if args.command == "ready":
+            if not settings.volume_path:
+                raise ConfigError("Set DATABRICKS_VOLUME_PATH to write the ready marker")
+            write_ready_marker(settings.volume_path)
             return 0
         wants_upload = args.command == "upload" or args.upload
         if wants_upload and not settings.volume_path:

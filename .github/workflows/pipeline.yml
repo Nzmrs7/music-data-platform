@@ -1,7 +1,8 @@
 name: pipeline
 
 # Daily: extract from ListenBrainz → upload to the Databricks landing volume.
-# Downstream processing lives in the medallion-framework repo and picks up new files itself.
+# Downstream processing lives in the medallion-framework repo. The last step writes a
+# marker to <landing>/_ready/, which starts the bronze job there (file-arrival trigger).
 on:
   schedule:
     - cron: "5 6 * * *" # 06:05 UTC (14:05 in Malaysia)
@@ -57,3 +58,7 @@ jobs:
       # Skipped if anything above failed, so the next run fetches the same data again.
       - name: Push watermarks to the volume
         run: python -m extractor state push
+      # Only reached when everything above succeeded: a failed run writes no marker,
+      # so bronze never starts on a half-finished delivery.
+      - name: Mark the delivery complete
+        run: python -m extractor ready

@@ -103,6 +103,7 @@ In GitHub Actions, every setting in `.env.example` except the secrets can be set
 python -m extractor run                          # all entities
 python -m extractor run --entities users user_listens   # skip artist enrichment
 python -m extractor run --upload                 # extract + upload to Databricks
+python -m extractor ready                        # write the delivery-complete marker
 ```
 
 ### Tests
@@ -134,6 +135,7 @@ extractor/
   writer.py    raw landing files with lineage envelope
   state.py     atomic state store
   upload.py    Unity Catalog volume upload (outbox pattern)
+  ready.py     delivery-complete marker in <landing>/_ready/
   run.py       entity registry + one run
   __main__.py  CLI
 tests/unit/    pytest suite
@@ -147,7 +149,7 @@ A daily GitHub Actions workflow (`.github/workflows/pipeline.yml`) runs the extr
 
 ```
 GitHub Actions (06:05 UTC daily, or "Run workflow")
- └─ extract: state pull → extract from ListenBrainz → upload to landing volume → state push
+ └─ extract: state pull → extract from ListenBrainz → upload to landing volume → state push → ready marker
 ```
 
 - **State lives in a volume** (`/Volumes/music/raw/state/watermarks.json`), because GitHub runners are thrown away after each run. State is pushed only after a successful upload: a failed run leaves the watermarks where they were, so the next run fetches the same data again (at-least-once; downstream dedupes).
@@ -155,7 +157,9 @@ GitHub Actions (06:05 UTC daily, or "Run workflow")
 - **Secrets** (`DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `LISTENBRAINZ_CONTACT`, optional `LISTENBRAINZ_TOKEN`) are GitHub repository secrets, never in the repo. `LISTENBRAINZ_USERS` is an optional repository variable.
 - **Monitoring:** a failed step fails the workflow, and GitHub emails you.
 
-This repo doesn't start any downstream processing. The medallion framework picks up new files from the landing volume on its own.
+- **Ready marker:** the last step writes one small file to `/Volumes/music/raw/landing/_ready/<UTC time>.json`. The medallion framework's bronze job has a file-arrival trigger on that folder only, so it starts as soon as a complete delivery has landed. A failed run writes no marker. One file per run keeps `_ready/` far below Databricks' 10,000-file trigger limit, while the entity folders keep every file.
+
+This repo doesn't run any downstream processing; the marker is its only signal to the framework.
 
 ## CI
 

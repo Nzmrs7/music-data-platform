@@ -107,3 +107,19 @@ def test_state_push_overwrites_remote(tmp_path):
     files = StateFiles()
     push_state(local, "/Volumes/c/s/state/w.json", FakeWorkspace(files))
     assert files.uploaded == [("/Volumes/c/s/state/w.json", b'{"k": 2}', True)]
+
+
+def test_ready_marker_goes_to_ready_folder(tmp_path):
+    from extractor.ready import write_ready_marker
+
+    files = FakeFiles()
+    now = datetime(2026, 12, 12, 7, 0, 5, tzinfo=timezone.utc)
+    target = write_ready_marker("/Volumes/music/raw/landing/", FakeWorkspace(files), now=now)
+
+    assert target == "/Volumes/music/raw/landing/_ready/20261212T070005Z.json"
+    ((uploaded_target, body, overwrite),) = files.uploaded
+    assert uploaded_target == target and overwrite
+    assert json.loads(body) == {
+        "producer": "music-data-platform",
+        "ready_at": "2026-12-12T07:00:05+00:00",
+    }
