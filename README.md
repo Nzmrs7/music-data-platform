@@ -154,7 +154,8 @@ GitHub Actions (06:05 UTC daily, or "Run workflow")
 
 - **State lives in a volume** (`/Volumes/music/raw/state/watermarks.json`), because GitHub runners are thrown away after each run. State is pushed only after a successful upload: a failed run leaves the watermarks where they were, so the next run fetches the same data again (at-least-once; downstream dedupes).
 - **No overlapping runs:** a `concurrency` group, since two runs would race on the watermark file.
-- **Secrets** (`DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `LISTENBRAINZ_CONTACT`, optional `LISTENBRAINZ_TOKEN`) are GitHub repository secrets, never in the repo. `LISTENBRAINZ_USERS` is an optional repository variable.
+- **Secrets** (`DATABRICKS_HOST`, `LISTENBRAINZ_CONTACT`, optional `LISTENBRAINZ_TOKEN`) are GitHub repository secrets, never in the repo. `DATABRICKS_CLIENT_ID` and the optional `LISTENBRAINZ_USERS` / `LISTENS_*` settings are repository variables.
+- **Authentication to Databricks: no stored token.** Each run asks GitHub for a short-lived OIDC token (a signed JWT naming this repo and branch). The Databricks SDK exchanges it for a short-lived Databricks token as the service principal whose *federation policy* trusts exactly that subject (`DATABRICKS_AUTH_TYPE: github-oidc`). The step "Show this run's OIDC subject" prints the JWT's `sub`, `aud` and `iss` claims (never the token) so the policy can match them. Local runs still use `DATABRICKS_TOKEN` from `.env`.
 - **Monitoring:** a failed step fails the workflow, and GitHub emails you.
 
 - **Ready marker:** the last step writes one small file to `/Volumes/music/raw/landing/_ready/<UTC time>.json`. The medallion framework's bronze job has a file-arrival trigger on that folder only, so it starts as soon as a complete delivery has landed. A failed run writes no marker. One file per run keeps `_ready/` far below Databricks' 10,000-file trigger limit, while the entity folders keep every file.

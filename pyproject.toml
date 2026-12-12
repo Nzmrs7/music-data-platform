@@ -6,7 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
     "requests>=2.31",
     "python-dotenv>=1.0",
-    "databricks-sdk>=0.30",
+    "databricks-sdk>=0.60",  # github-oidc authentication
 ]
 
 [project.optional-dependencies]
