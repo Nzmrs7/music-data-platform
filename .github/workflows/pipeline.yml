@@ -14,11 +14,15 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  id-token: write # GitHub issues this run a short-lived OIDC token (a JWT)
   contents: read
 
+# No Databricks secret: the SDK swaps GitHub's JWT for a short-lived Databricks token, as
+# the service principal whose federation policy trusts this repo (README: "Authentication").
 env:
+  DATABRICKS_AUTH_TYPE: github-oidc
   DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-  DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+  DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
 
 jobs:
   extract:
@@ -51,6 +55,13 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: pip install .
+      # Prints the subject Databricks must trust (the JWT's claims, never the token itself).
+      - name: Show this run's OIDC subject
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
+          PAYLOAD=$(echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+')
+          while [ $(( ${#PAYLOAD} % 4 )) -ne 0 ]; do PAYLOAD="$PAYLOAD="; done
+          echo "$PAYLOAD" | base64 -d | jq '{sub, aud, iss}'
       - name: Pull watermarks from the volume
         run: python -m extractor state pull
       - name: Extract and upload
