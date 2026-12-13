@@ -210,69 +210,107 @@ def extract_user_listens(
     cfg: ListensConfig,
     now: Callable[[], float] = time.time,
 ) -> ExtractResult:
-    """Land new listens for every tracked user, finishing any gap left by an earlier run."""
+    """Land new listens for every tracked user, finishing any gap left by an earlier run.
+
+    A user whose requests keep failing (e.g. a bot-protection page) is skipped for this run:
+    their watermark and gap stay as they were, so the next run retries them, and the other
+    users still load. The run fails only if every user failed.
+    """
     result = ExtractResult("user_listens")
     tracked = sorted(state.get("users.tracked", {}))
     missing = set(state.get("users.missing", []))
     capped = 0
+    failed: list[str] = []
+    last_error: ApiError | None = None
 
     for user in tracked:
         if user in missing:
             continue
-        wm_key, gap_key = f"user_listens.{user}.watermark", f"user_listens.{user}.gap"
-        watermark = state.get(wm_key)
-        gap = state.get(gap_key)
-        if watermark is None:
-            lower = int(now()) - cfg.backfill_days * 86400
-        else:
-            lower = watermark - cfg.overlap_seconds
-
         try:
-            new = _page_down(
-                client, writer, user, None, lower, cfg.max_pages_per_user, result.pages + 1
-            )
+            capped += _extract_one_user(client, writer, state, cfg, now, user, result, missing)
         except ApiError as exc:
-            if exc.status == 404:
-                log.warning("user_listens: user %r not found; skipping from now on", user)
-                missing.add(user)
-                state.set("users.missing", sorted(missing))
-                continue
-            raise
-        result.pages += new.pages
-        result.records += new.records
-        artist_mbids = set(new.artist_mbids)
+            failed.append(user)
+            last_error = exc
+            # Pages this user wrote before failing still get uploaded (silver dedupes the
+            # re-fetch); count them so later page numbers don't reuse their file names.
+            result.pages = _pages_written(writer)
+            log.warning("user_listens: skipping %r this run, retried next run: %s", user, exc)
 
-        if not new.reached:
-            # Cap hit before the lower bound: the unfinished range joins any older gap.
-            gap = {"max_ts": new.cursor, "min_ts": gap["min_ts"] if gap else lower}
-        elif gap:
-            older = _page_down(
-                client,
-                writer,
-                user,
-                gap["max_ts"],
-                gap["min_ts"],
-                cfg.max_pages_per_user - new.pages,
-                result.pages + 1,
-            )
-            result.pages += older.pages
-            result.records += older.records
-            artist_mbids |= older.artist_mbids
-            gap = None if older.reached else {"max_ts": older.cursor, "min_ts": gap["min_ts"]}
-
-        if gap:
-            capped += 1
-        # Only after this user's pages are written: move the watermark, record the gap and
-        # queue the artists for enrichment together, so none is saved without the others.
-        if new.newest is not None and (watermark is None or new.newest > watermark):
-            state.set(wm_key, new.newest)
-        state.set(gap_key, gap)
-        if artist_mbids:
-            queue_artists(state, artist_mbids)
-
+    attempted = len(set(tracked) - missing)
+    if failed and len(failed) == attempted:
+        raise last_error  # nothing loaded at all: fail the run
+    if failed:
+        log.warning(
+            "user_listens: %d of %d user(s) skipped this run: %s",
+            len(failed), attempted, ", ".join(failed),
+        )  # fmt: skip
     if capped:
         log.info("user_listens: %d user(s) hit the page cap; the rest loads next run", capped)
-    log.info(
-        "user_listens: %d listens from %d user(s)", result.records, len(set(tracked) - missing)
-    )
+    log.info("user_listens: %d listens from %d user(s)", result.records, attempted - len(failed))
     return result
+
+
+def _pages_written(writer: LandingWriter) -> int:
+    return sum(1 for p in writer.files_written if p.parent.parent.name == "user_listens")
+
+
+def _extract_one_user(
+    client: ListenBrainzClient,
+    writer: LandingWriter,
+    state: StateStore,
+    cfg: ListensConfig,
+    now: Callable[[], float],
+    user: str,
+    result: ExtractResult,
+    missing: set[str],
+) -> int:
+    """Land one user's new listens; returns 1 if the page cap left a gap, else 0."""
+    wm_key, gap_key = f"user_listens.{user}.watermark", f"user_listens.{user}.gap"
+    watermark = state.get(wm_key)
+    gap = state.get(gap_key)
+    if watermark is None:
+        lower = int(now()) - cfg.backfill_days * 86400
+    else:
+        lower = watermark - cfg.overlap_seconds
+
+    try:
+        new = _page_down(
+            client, writer, user, None, lower, cfg.max_pages_per_user, result.pages + 1
+        )
+    except ApiError as exc:
+        if exc.status == 404:
+            log.warning("user_listens: user %r not found; skipping from now on", user)
+            missing.add(user)
+            state.set("users.missing", sorted(missing))
+            return 0
+        raise
+    result.pages += new.pages
+    result.records += new.records
+    artist_mbids = set(new.artist_mbids)
+
+    if not new.reached:
+        # Cap hit before the lower bound: the unfinished range joins any older gap.
+        gap = {"max_ts": new.cursor, "min_ts": gap["min_ts"] if gap else lower}
+    elif gap:
+        older = _page_down(
+            client,
+            writer,
+            user,
+            gap["max_ts"],
+            gap["min_ts"],
+            cfg.max_pages_per_user - new.pages,
+            result.pages + 1,
+        )
+        result.pages += older.pages
+        result.records += older.records
+        artist_mbids |= older.artist_mbids
+        gap = None if older.reached else {"max_ts": older.cursor, "min_ts": gap["min_ts"]}
+
+    # Only after this user's pages are written: move the watermark, record the gap and
+    # queue the artists for enrichment together, so none is saved without the others.
+    if new.newest is not None and (watermark is None or new.newest > watermark):
+        state.set(wm_key, new.newest)
+    state.set(gap_key, gap)
+    if artist_mbids:
+        queue_artists(state, artist_mbids)
+    return 1 if gap else 0

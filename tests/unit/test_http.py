@@ -66,11 +66,21 @@ def test_other_4xx_fail_fast(api, sleeps, status):
 
 
 @responses.activate
-def test_non_json_200_is_retried(api, sleeps):
+def test_non_json_200_is_retried_after_a_longer_wait(api, sleeps):
     responses.get(URL, body="<html>Checking your browser...</html>", content_type="text/html")
     responses.get(URL, json={"ok": True})
     assert api.get(URL) == {"ok": True}
-    assert len(sleeps) == 1
+    assert len(sleeps) == 1 and 7.5 <= sleeps[0] <= 15.0  # challenge backoff, with jitter
+
+
+@responses.activate
+def test_bot_challenge_gives_up_after_fewer_retries(api, sleeps):
+    for _ in range(10):
+        responses.get(URL, body="<html>Checking your browser...</html>", content_type="text/html")
+    with pytest.raises(ApiError, match="non-JSON"):
+        api.get(URL)
+    assert len(responses.calls) == 4  # 1 try + 3 retries (not 5)
+    assert sleeps[1] >= 15.0 and sleeps[2] >= 30.0  # 15s, 30s, 60s, halved at most by jitter
 
 
 @responses.activate

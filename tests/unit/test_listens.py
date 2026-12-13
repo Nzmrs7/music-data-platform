@@ -251,14 +251,47 @@ def test_missing_user_is_skipped_and_others_still_load(client, writer, state):
 
 
 @responses.activate
-def test_earlier_users_keep_their_watermark_when_a_later_user_fails(client, writer, state):
-    state.set("users.tracked", {"a": {}, "b": {}})
+def test_a_failing_user_is_skipped_and_the_others_still_load(client, writer, state):
+    state.set("users.tracked", {"a": {}, "b": {}, "c": {}})
     responses.get(listens_url("a"), json=page("a", [NOW - 5]))
+    responses.get(listens_url("b"), status=400, json={"code": 400, "error": "bad"})
+    responses.get(listens_url("c"), json=page("c", [NOW - 7]))
+
+    result = run_listens(client, writer, state)  # no exception: 2 of 3 users loaded
+
+    assert result.records == 2
+    assert state.get("user_listens.a.watermark") == NOW - 5
+    assert state.get("user_listens.b.watermark") is None  # untouched: retried next run
+    assert state.get("user_listens.c.watermark") == NOW - 7
+    names = sorted(p.name for p in writer.files_written)
+    assert len(names) == len(set(names)) == 2  # page numbers not reused
+
+
+@responses.activate
+def test_bot_protection_page_skips_only_that_user(client, writer, state):
+    state.set("users.tracked", {"a": {}, "b": {}})
+    for _ in range(10):  # every retry gets the challenge page
+        responses.get(
+            listens_url("a"),
+            body="<html><title>Verifying your browser</title></html>",
+            content_type="text/html",
+        )
+    responses.get(listens_url("b"), json=page("b", [NOW - 5]))
+
+    result = run_listens(client, writer, state)
+
+    assert result.records == 1
+    assert state.get("user_listens.a.watermark") is None
+    assert state.get("user_listens.b.watermark") == NOW - 5
+
+
+@responses.activate
+def test_run_fails_when_every_user_fails(client, writer, state):
+    state.set("users.tracked", {"a": {}, "b": {}})
+    responses.get(listens_url("a"), status=400, json={"code": 400, "error": "bad"})
     responses.get(listens_url("b"), status=400, json={"code": 400, "error": "bad"})
     with pytest.raises(ApiError):
         run_listens(client, writer, state)
-    assert state.get("user_listens.a.watermark") == NOW - 5
-    assert state.get("user_listens.b.watermark") is None
 
 
 @responses.activate
