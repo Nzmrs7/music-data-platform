@@ -7,7 +7,8 @@ and how it signals rate limits. Everything operational lives here once:
 - retries: 429 waits as long as the server asks; 5xx and network errors use
   exponential backoff with jitter, up to max_retries
 - every other 4xx fails fast, because retrying won't change the answer
-- a 200 whose body isn't JSON is retried, then reported with a snippet of the body
+- a 200 whose body isn't JSON (usually a bot-protection "Verifying your browser" page) is
+  retried more slowly and fewer times, then reported with a snippet of the body
 """
 
 from __future__ import annotations
@@ -32,12 +33,17 @@ class ApiError(RuntimeError):
 
 
 class RetryableError(Exception):
-    """Raised by response handlers to request a retry; `delay` overrides backoff."""
+    """Raised by response handlers to request a retry; `delay` overrides backoff.
 
-    def __init__(self, error: ApiError, delay: float | None = None) -> None:
+    `challenge`: a non-API page (e.g. bot protection). Retrying a second later rarely
+    helps, so these back off from `challenge_backoff` and stop after `challenge_retries`.
+    """
+
+    def __init__(self, error: ApiError, delay: float | None = None, challenge: bool = False):
         super().__init__(str(error))
         self.error = error
         self.delay = delay
+        self.challenge = challenge
 
 
 class ApiClient:
@@ -50,6 +56,8 @@ class ApiClient:
         max_retries: int = 5,
         backoff_base: float = 1.0,
         backoff_cap: float = 60.0,
+        challenge_backoff: float = 15.0,
+        challenge_retries: int = 3,
         min_interval: float = 0.1,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -59,6 +67,8 @@ class ApiClient:
         self._max_retries = max_retries
         self._backoff_base = backoff_base
         self._backoff_cap = backoff_cap
+        self._challenge_backoff = challenge_backoff
+        self._challenge_retries = challenge_retries
         self._min_interval = min_interval
         self._sleep = sleep
         self._clock = clock
@@ -90,7 +100,8 @@ class ApiClient:
                 content_type = resp.headers.get("Content-Type", "unknown")
                 snippet = " ".join(resp.text[:300].split()) or "<empty body>"
                 raise RetryableError(
-                    ApiError(200, url, f"non-JSON response ({content_type}): {snippet}")
+                    ApiError(200, url, f"non-JSON response ({content_type}): {snippet}"),
+                    challenge=True,
                 ) from None
         error = ApiError(resp.status_code, url, resp.text)
         if resp.status_code in RETRYABLE_STATUS:
@@ -120,12 +131,15 @@ class ApiClient:
                 return self._handle_response(resp, url)
             except (RetryableError, requests.ConnectionError, requests.Timeout) as exc:
                 attempt += 1
-                if attempt > self._max_retries:
+                challenge = getattr(exc, "challenge", False)
+                limit = self._challenge_retries if challenge else self._max_retries
+                if attempt > limit:
                     if isinstance(exc, RetryableError):
                         raise exc.error from None
                     raise
-                delay = getattr(exc, "delay", None) or self._backoff(attempt)
-                log.warning("%s; retry %d/%d in %.1fs", exc, attempt, self._max_retries, delay)
+                base = self._challenge_backoff if challenge else self._backoff_base
+                delay = getattr(exc, "delay", None) or self._backoff(attempt, base)
+                log.warning("%s; retry %d/%d in %.1fs", exc, attempt, limit, delay)
                 self._sleep(delay)
 
     # ---- helpers --------------------------------------------------------------
@@ -139,6 +153,7 @@ class ApiClient:
             self._sleep(wait)
         self._last_request_at = self._clock()
 
-    def _backoff(self, attempt: int) -> float:
-        delay = min(self._backoff_cap, self._backoff_base * 2 ** (attempt - 1))
+    def _backoff(self, attempt: int, base: float | None = None) -> float:
+        base = self._backoff_base if base is None else base
+        delay = min(self._backoff_cap, base * 2 ** (attempt - 1))
         return delay * random.uniform(0.5, 1.0)  # jitter avoids synchronised retries
